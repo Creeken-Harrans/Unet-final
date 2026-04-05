@@ -2,6 +2,7 @@ import torch
 import cv2
 import os
 import glob
+import numpy as np
 from torch.utils.data import Dataset
 import random
 
@@ -25,10 +26,26 @@ class ISBI_Loader(Dataset):
         print("找到的图片数量:", len(self.imgs_path))
         print("是否启用数据增强:", self.use_augment)
 
-    def augment(self, image, flipCode):
-        # 使用cv2.flip进行数据增强，filpCode为1水平翻转，0垂直翻转，-1水平+垂直翻转
-        flip = cv2.flip(image, flipCode)
-        return flip
+    def augment(self, image, label):
+        if random.random() < 0.5:
+            image = cv2.flip(image, 1)
+            label = cv2.flip(label, 1)
+
+        if random.random() < 0.5:
+            image = cv2.flip(image, 0)
+            label = cv2.flip(label, 0)
+
+        rotations = random.choice([0, 1, 2, 3])
+        if rotations:
+            image = np.rot90(image, rotations, axes=(1, 2)).copy()
+            label = np.rot90(label, rotations, axes=(1, 2)).copy()
+
+        if random.random() < 0.3:
+            alpha = random.uniform(0.9, 1.1)
+            beta = random.uniform(-10.0, 10.0)
+            image = np.clip(image * alpha + beta, 0, 255)
+
+        return image, label
 
     def __getitem__(self, index):
         # 根据index读取图片
@@ -48,19 +65,15 @@ class ISBI_Loader(Dataset):
         # 将数据转为单通道的图片
         image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)  # 这里出来的像素值是0-255的整数
         label = cv2.cvtColor(label, cv2.COLOR_BGR2GRAY)
-        image = image.reshape(1, image.shape[0], image.shape[1])
-        label = label.reshape(1, label.shape[0], label.shape[1])
+        image = image.reshape(1, image.shape[0], image.shape[1]).astype(np.float32)
+        label = label.reshape(1, label.shape[0], label.shape[1]).astype(np.float32)
+        image /= 255.0
         # 处理标签，将像素值为255的改为1
         if label.max() > 1:
-            label = (
-                label / 255
-            )  # 为什么只处理标签, 因为标签的像素值是0和255，代表两类，而模型输出的是0和1，所以需要将标签的像素值也转换为0和1。训练图片的像素值是0-255的整数，代表灰度值，不需要转换。
+            label = label / 255.0
         # 训练集随机进行数据增强，验证集不做增强
         if self.use_augment:
-            flipCode = random.choice([-1, 0, 1, 2])
-            if flipCode != 2:
-                image = self.augment(image, flipCode)
-                label = self.augment(label, flipCode)
+            image, label = self.augment(image, label)
         return image, label
 
     def __len__(self):

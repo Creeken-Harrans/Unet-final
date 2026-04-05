@@ -16,6 +16,26 @@ DEFAULT_DATA_PATH = Path(
 DEFAULT_CHECKPOINT_PATH = Path("best_model.pth")
 
 
+class BCEDiceLoss(nn.Module):
+    def __init__(self, bce_weight=0.5, smooth=1.0):
+        super().__init__()
+        self.bce_weight = bce_weight
+        self.smooth = smooth
+        self.bce = nn.BCEWithLogitsLoss()
+
+    def forward(self, logits, targets):
+        bce_loss = self.bce(logits, targets)
+        probs = torch.sigmoid(logits)
+        probs = probs.flatten(1)
+        targets = targets.flatten(1)
+        intersection = (probs * targets).sum(dim=1)
+        dice_score = (2.0 * intersection + self.smooth) / (
+            probs.sum(dim=1) + targets.sum(dim=1) + self.smooth
+        )
+        dice_loss = 1.0 - dice_score.mean()
+        return self.bce_weight * bce_loss + (1.0 - self.bce_weight) * dice_loss
+
+
 def plot_loss_curves(train_losses, val_losses, save_path):
     epochs = range(1, len(train_losses) + 1)
     best_epoch = val_losses.index(min(val_losses)) + 1
@@ -85,11 +105,13 @@ def train_net(
     data_path,
     epochs=60,
     batch_size=1,
-    lr=0.00001,
+    lr=0.0003,
     train_ratio=0.7,
     checkpoint_path=DEFAULT_CHECKPOINT_PATH,
     early_stopping_patience=10,
     min_delta=0.0,
+    warmup_epochs=5,
+    min_lr=1e-6,
 ):
     train_dataset, val_dataset = split_train_val(
         str(data_path), train_ratio=train_ratio
@@ -100,8 +122,24 @@ def train_net(
     val_loader = torch.utils.data.DataLoader(
         dataset=val_dataset, batch_size=batch_size, shuffle=False
     )
-    optimizer = optim.RMSprop(net.parameters(), lr=lr, weight_decay=1e-8, momentum=0.9)
-    criterion = nn.BCEWithLogitsLoss()
+    optimizer = optim.AdamW(net.parameters(), lr=lr, weight_decay=1e-4)
+    warmup_scheduler = optim.lr_scheduler.LinearLR(
+        optimizer,
+        start_factor=0.1,
+        end_factor=1.0,
+        total_iters=max(1, warmup_epochs),
+    )
+    cosine_scheduler = optim.lr_scheduler.CosineAnnealingLR(
+        optimizer,
+        T_max=max(1, epochs - warmup_epochs),
+        eta_min=min_lr,
+    )
+    scheduler = optim.lr_scheduler.SequentialLR(
+        optimizer,
+        schedulers=[warmup_scheduler, cosine_scheduler],
+        milestones=[warmup_epochs],
+    )
+    criterion = BCEDiceLoss(bce_weight=0.5)
     best_val_loss = float("inf")
     best_epoch = 0
     epochs_without_improvement = 0
@@ -119,6 +157,7 @@ def train_net(
             pred = net(image)
             loss = criterion(pred, label)
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), max_norm=1.0)
             optimizer.step()
 
             batch_size_now = image.size(0)
@@ -146,8 +185,10 @@ def train_net(
         val_losses.append(val_loss)
         print(
             f"Epoch [{epoch + 1}/{epochs}] train_loss: {train_loss:.6f} "
-            f"val_loss: {val_loss:.6f}"
+            f"val_loss: {val_loss:.6f} "
+            f"lr: {optimizer.param_groups[0]['lr']:.6e}"
         )
+        scheduler.step()
 
         if val_loss < best_val_loss - min_delta:
             best_val_loss = val_loss

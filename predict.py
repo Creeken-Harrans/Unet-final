@@ -43,6 +43,7 @@ if __name__ == "__main__":
             raise RuntimeError(f"无法读取图片: {test_path}")
 
         img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        img = img.astype(np.float32) / 255.0
         img = img.reshape(1, 1, img.shape[0], img.shape[1])
         img_tensor = torch.from_numpy(img).to(device=device, dtype=torch.float32)
 
